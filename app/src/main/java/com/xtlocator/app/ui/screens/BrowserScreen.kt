@@ -131,11 +131,6 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
             settings.useWideViewPort = true
             settings.setSupportZoom(false)
             settings.builtInZoomControls = false
-            settings.displayZoomControls = false
-            settings.mediaPlaybackRequiresUserGesture = true
-            settings.allowFileAccess = false
-            settings.allowContentAccess = false
-            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
             WebView.setWebContentsDebuggingEnabled(false)
 
