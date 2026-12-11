@@ -87,7 +87,7 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
-    val settings by vm.settings.collectAsState()
+    val appSettings by vm.settings.collectAsState()
 
     var project by remember { mutableStateOf<Project?>(null) }
     var urlText by rememberSaveable { mutableStateOf("") }
@@ -131,6 +131,11 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
             settings.useWideViewPort = true
             settings.setSupportZoom(false)
             settings.builtInZoomControls = false
+            settings.displayZoomControls = false
+            settings.mediaPlaybackRequiresUserGesture = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
             WebView.setWebContentsDebuggingEnabled(false)
 
@@ -317,7 +322,7 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
                     status = "Select at least one target first"
                     return@launch
                 }
-                val bitmap = if (settings.screenshots) captureViewport(webView) else null
+                val bitmap = if (appSettings.screenshots) captureViewport(webView) else null
                 val result = vm.saveCapture(
                     project = project,
                     mode = mode,
@@ -447,7 +452,7 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
             }
         }
 
-        val desktop = settings.viewport == "desktop"
+        val desktop = appSettings.viewport == "desktop"
         val hScroll = rememberScrollState()
         Box(
             modifier = Modifier

@@ -7,7 +7,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
-import android.webkit.WebView
+import android.webkit.WebSettings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.xtlocator.app.data.AppSettings
@@ -442,7 +442,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun webViewVersion(context: Context): String = try {
-        val ua = WebView.getDefaultUserAgent(context)
+        val ua = WebSettings.getDefaultUserAgent(context)
         Regex("Chrome/[0-9.]+").find(ua)?.value ?: "unknown"
     } catch (e: Exception) {
         "unknown"
