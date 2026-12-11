@@ -27,6 +27,8 @@ jobs:
         uses: android-actions/setup-android@v3
         with:
           api-level: "30"
+          architecture: "arm64"
+          ndk-version: "25.1.8937393"
 
       - name: Install Android SDK packages
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
