@@ -19,6 +19,7 @@ import com.xtlocator.app.data.XtlRepository
 import com.xtlocator.app.locator.LocatorPacketBuilder
 import com.xtlocator.app.locator.PromptBuilder
 import com.xtlocator.app.mcp.McpServer
+import com.xtlocator.app.security.UrlValidator
 import com.xtlocator.app.ui.Screen
 import com.xtlocator.app.ui.Tab
 import kotlinx.coroutines.Dispatchers
@@ -78,6 +79,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setViewport(value: String) {
         prefs.setViewport(value)
         _settings.value = prefs.read()
+    }
+
+    // ------------------------------------------------------- browser persistence
+
+    /** Last visited page URL (persisted across restarts). */
+    val lastUrl: String get() = prefs.getLastUrl()
+
+    /** Persists [url] as the last visited page; only valid http(s) URLs are stored. */
+    fun rememberLastUrl(url: String) {
+        val result = UrlValidator.normalize(url)
+        if (result.valid && result.url != prefs.getLastUrl()) {
+            prefs.setLastUrl(result.url)
+        }
     }
 
     fun setScreenshots(value: Boolean) {

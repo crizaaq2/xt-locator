@@ -45,6 +45,13 @@ class Prefs(context: Context) {
         prefs.edit().putString(KEY_MCP_TOKEN, it).apply()
     }
 
+    /** Last visited browser URL; restored when the Browser tab opens without a target. */
+    fun getLastUrl(): String = prefs.getString(KEY_LAST_URL, "") ?: ""
+
+    fun setLastUrl(value: String) {
+        prefs.edit().putString(KEY_LAST_URL, value).apply()
+    }
+
     private fun newToken(): String {
         val bytes = ByteArray(24)
         SecureRandom().nextBytes(bytes)
@@ -58,5 +65,6 @@ class Prefs(context: Context) {
         const val KEY_MCP_ENABLED = "mcp_enabled"
         const val KEY_MCP_PORT = "mcp_port"
         const val KEY_MCP_TOKEN = "mcp_token"
+        const val KEY_LAST_URL = "last_url"
     }
 }

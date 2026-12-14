@@ -1,17 +1,10 @@
 package com.xtlocator.app.ui.screens
 
-import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.net.Uri
-import android.webkit.CookieManager
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceError
-import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
 import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -34,9 +27,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -53,11 +49,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.xtlocator.app.AppViewModel
+import com.xtlocator.app.browser.PageError
+import com.xtlocator.app.browser.ViewportMode
+import com.xtlocator.app.browser.WebViewHost
 import com.xtlocator.app.data.Project
-import com.xtlocator.app.security.UrlValidator
+import com.xtlocator.app.ui.components.ErrorState
 import com.xtlocator.app.ui.components.Pill
 import com.xtlocator.app.ui.components.XtTopBar
 import com.xtlocator.app.ui.theme.XtAmber
+import com.xtlocator.app.ui.theme.XtBlue
+import com.xtlocator.app.ui.theme.XtMint
+import com.xtlocator.app.ui.theme.XtTextDim
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -81,7 +83,6 @@ private val INSERTIONS = listOf(
     "approximate-point" to "Approx. point"
 )
 
-@SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
     val context = LocalContext.current
@@ -112,6 +113,10 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
     var injectionReady by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
 
+    // Engine recreation (renderer crash) bookkeeping.
+    var engineKey by remember { mutableIntStateOf(0) }
+    var recoveryUrl by remember { mutableStateOf<String?>(null) }
+
     val inspectorScript = remember {
         runCatching {
             context.assets.open("inspector.js").bufferedReader().use { it.readText() }
@@ -123,84 +128,56 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
             "window.XT.setTool(${JSONObject.quote(tool)});" +
             "window.XT.setMulti($multi);}"
 
-    val webView = remember {
-        WebView(context).apply {
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            settings.loadWithOverviewMode = true
-            settings.useWideViewPort = true
-            settings.setSupportZoom(false)
-            settings.builtInZoomControls = false
-            settings.displayZoomControls = false
-            settings.mediaPlaybackRequiresUserGesture = true
-            settings.allowFileAccess = false
-            settings.allowContentAccess = false
-            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
-            WebView.setWebContentsDebuggingEnabled(false)
-
-            webViewClient = object : WebViewClient() {
-                override fun shouldOverrideUrlLoading(
-                    view: WebView,
-                    request: WebResourceRequest
-                ): Boolean {
-                    val target = request.url?.toString() ?: return true
-                    return !UrlValidator.normalize(target).valid
-                }
-
-                override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+    val host = remember(engineKey, inspectorScript) {
+        WebViewHost(
+            context = context,
+            initialViewport = ViewportMode.fromPreference(appSettings.viewport),
+            listener = object : WebViewHost.Listener {
+                override fun onPageStarted(url: String) {
                     injectionReady = false
-                    if (!url.isNullOrBlank()) {
+                    if (url.isNotBlank()) {
                         pageUrl = url
                         urlText = url
                     }
                 }
 
-                override fun onPageFinished(view: WebView, url: String?) {
-                    if (!url.isNullOrBlank()) {
-                        pageUrl = url
-                        urlText = url
-                    }
-                    pageTitle = view.title ?: ""
-                    vm.updateLivePage(projectId, url ?: view.url, view.title)
-                    if (inspectorScript.isNotBlank()) {
-                        val boot = "if(!window.XT){$inspectorScript}" +
-                            "try{${stateScript()}}catch(e){}"
-                        view.evaluateJavascript(boot) { injectionReady = true }
-                    } else {
-                        status = "Inspector asset is missing from this build"
-                    }
+                override fun onTitleChanged(title: String) {
+                    pageTitle = title
+                    vm.updateLivePage(projectId, pageUrl, title)
                 }
 
-                override fun onReceivedError(
-                    view: WebView,
-                    request: WebResourceRequest,
-                    error: WebResourceError
-                ) {
-                    if (request.isForMainFrame) {
-                        status = "Page error: ${error.description}"
-                    }
+                override fun onMainFrameError(error: PageError) {
+                    // The in-app error page overlay takes over; clear transient status.
+                    status = null
                 }
-            }
 
-            webChromeClient = object : WebChromeClient() {
-                override fun onReceivedTitle(view: WebView, title: String?) {
-                    pageTitle = title ?: ""
-                    vm.updateLivePage(projectId, view.url, title)
+                override fun onRendererGone(didCrash: Boolean) {
+                    injectionReady = false
+                    status = "The page renderer stopped unexpectedly"
                 }
+
+                override fun onNavigationChanged(canGoBack: Boolean, canGoForward: Boolean) {
+                    // Navigation state is observed through host.session / host.canGoBack().
+                }
+            },
+            onInspectionEvent = {
+                // Phase 4 validates and routes structured inspection events.
             }
-        }
+        )
+    }
+
+    LaunchedEffect(appSettings.viewport) {
+        host.setViewport(ViewportMode.fromPreference(appSettings.viewport))
     }
 
     fun loadUrl(raw: String) {
-        val result = UrlValidator.normalize(raw)
+        val result = host.load(raw)
         if (!result.valid) {
             status = result.error ?: "That URL cannot be opened"
             return
         }
         status = null
         urlText = result.url
-        webView.loadUrl(result.url)
     }
 
     fun setInspect(next: Boolean) {
@@ -212,14 +189,14 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
             vm.live.lastSnapshotJson = null
         }
         if (injectionReady) {
-            webView.evaluateJavascript("(function(){try{return window.XT?window.XT.setInspect($next):false}catch(e){return false}})()") {}
+            host.evaluate("(function(){try{return window.XT?window.XT.setInspect($next):false}catch(e){return false}})()") {}
         }
     }
 
     fun chooseTool(next: String) {
         tool = next
         if (injectionReady) {
-            webView.evaluateJavascript(
+            host.evaluate(
                 "(function(){try{return window.XT?window.XT.setTool(${JSONObject.quote(next)}):false}catch(e){return false}})()"
             ) {}
         }
@@ -228,7 +205,7 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
     fun toggleMulti() {
         multi = !multi
         if (injectionReady) {
-            webView.evaluateJavascript("(function(){try{return window.XT?window.XT.setMulti($multi):false}catch(e){return false}})()") {}
+            host.evaluate("(function(){try{return window.XT?window.XT.setMulti($multi):false}catch(e){return false}})()") {}
         }
     }
 
@@ -238,7 +215,7 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
         lastSnapshotGeneration = -1
         vm.live.lastSnapshotJson = null
         if (injectionReady) {
-            webView.evaluateJavascript("(function(){try{window.XT&&window.XT.clearSelection();}catch(e){}})()") {}
+            host.evaluate("(function(){try{window.XT&&window.XT.clearSelection();}catch(e){}})()") {}
         }
     }
 
@@ -253,19 +230,50 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
         }
     }
 
-    LaunchedEffect(webView) {
+    // Renderer-crash recovery: replay the last URL into the fresh engine.
+    LaunchedEffect(engineKey) {
+        if (engineKey == 0) return@LaunchedEffect
+        val url = recoveryUrl ?: host.lastLoadUrl.ifBlank { vm.lastUrl }
+        recoveryUrl = null
+        if (url.isNotBlank()) {
+            loadUrl(url)
+        } else {
+            status = "Enter a URL above to start inspecting"
+        }
+    }
+
+    // Page finished: persist URL, refresh live page, inject the inspector.
+    val loadedAt = host.session.loadedAt
+    LaunchedEffect(host, loadedAt) {
+        val s = host.session
+        if (s.loadedAt <= 0L || s.error != null || s.rendererCrashed) return@LaunchedEffect
+        pageUrl = s.url
+        urlText = s.url
+        pageTitle = s.title
+        vm.updateLivePage(projectId, s.url, s.title)
+        vm.rememberLastUrl(s.url)
+        if (inspectorScript.isNotBlank()) {
+            val boot = "if(!window.XT){$inspectorScript}" +
+                "try{${stateScript()}}catch(e){}"
+            host.evaluate(boot) { injectionReady = true }
+        } else {
+            status = "Inspector asset is missing from this build"
+        }
+    }
+
+    LaunchedEffect(host) {
         while (isActive) {
             delay(350)
             vm.takePendingHighlight()?.let { selector ->
                 if (injectionReady) {
-                    webView.evaluateJavascript(
+                    host.evaluate(
                         "(function(){try{return window.XT?window.XT.highlight(${JSONObject.quote(selector)}):false}catch(e){return false}})()"
                     ) {}
                 }
             }
-            webView.evaluateJavascript(POLL_SCRIPT) { raw ->
-                val text = decodeJsString(raw) ?: return@evaluateJavascript
-                val info = runCatching { JSONObject(text) }.getOrNull() ?: return@evaluateJavascript
+            host.evaluate(POLL_SCRIPT) { raw ->
+                val text = decodeJsString(raw) ?: return@evaluate
+                val info = runCatching { JSONObject(text) }.getOrNull() ?: return@evaluate
                 val active = info.optBoolean("active", false)
                 val count = info.optInt("count", 0)
                 val generation = info.optInt("generation", -1)
@@ -281,7 +289,7 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
 
                 if (count > 0 && generation != lastSnapshotGeneration) {
                     lastSnapshotGeneration = generation
-                    webView.evaluateJavascript(SNAPSHOT_SCRIPT) { snapRaw ->
+                    host.evaluate(SNAPSHOT_SCRIPT) { snapRaw ->
                         val snap = decodeJsString(snapRaw)
                         if (snap != null) vm.updateInspection(active, count, snap)
                     }
@@ -296,15 +304,13 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
     }
 
     BackHandler(enabled = true) {
-        if (webView.canGoBack()) webView.goBack() else vm.back()
+        if (host.canGoBack()) host.goBack() else vm.back()
     }
 
-    androidx.compose.runtime.DisposableEffect(webView) {
+    DisposableEffect(host) {
         onDispose {
             vm.clearLivePage()
-            webView.stopLoading()
-            webView.loadUrl("about:blank")
-            webView.destroy()
+            host.destroy()
         }
     }
 
@@ -317,12 +323,12 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
         saving = true
         scope.launch {
             try {
-                val snapshot = fetchScriptResult(webView, SNAPSHOT_SCRIPT)
+                val snapshot = fetchScriptResult(host, SNAPSHOT_SCRIPT)
                 if (snapshot.isNullOrBlank()) {
                     status = "Select at least one target first"
                     return@launch
                 }
-                val bitmap = if (appSettings.screenshots) captureViewport(webView) else null
+                val bitmap = if (appSettings.screenshots) captureViewport(host.webView) else null
                 val result = vm.saveCapture(
                     project = project,
                     mode = mode,
@@ -339,11 +345,7 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
                     selectionCount = 0
                     selectionLabels = emptyList()
                     lastSnapshotGeneration = -1
-                    if (injectionReady) {
-                        webView.evaluateJavascript(
-                            "(function(){try{window.XT&&window.XT.clearSelection();}catch(e){}})()"
-                        ) {}
-                    }
+                    clearSelection()
                 }
             } finally {
                 saving = false
@@ -365,13 +367,16 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
         }
     }
 
+    val session = host.session
+    val pageError = session.error
+
     Column(Modifier.fillMaxSize()) {
         XtTopBar(
             title = project?.name ?: "Browser",
             subtitle = pageTitle.ifBlank { "Inspect a page, then select a target" },
             onBack = { vm.back() },
             actions = {
-                TextButton(onClick = { webView.reload() }) { Text("Reload") }
+                TextButton(onClick = { host.reload() }) { Text("Reload") }
                 TextButton(onClick = { openExternal() }) { Text("External") }
             }
         )
@@ -447,29 +452,71 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
             TextButton(onClick = { clearSelection() }, enabled = inspectActive) {
                 Text("Clear")
             }
+            if (session.isSecure) Pill("HTTPS", XtMint)
+            if (session.isLocal) Pill("Local", XtBlue)
             if (pageUrl.startsWith("http://")) {
                 Pill("HTTP unencrypted", XtAmber)
             }
+            Pill(session.viewport.label, XtTextDim)
         }
 
-        val desktop = appSettings.viewport == "desktop"
         val hScroll = rememberScrollState()
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .then(if (desktop) Modifier.horizontalScroll(hScroll) else Modifier)
         ) {
-            AndroidView(
-                factory = { webView },
-                modifier = if (desktop) {
-                    Modifier
-                        .width(1280.dp)
-                        .fillMaxHeight()
-                } else {
-                    Modifier.fillMaxSize()
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .horizontalScroll(hScroll),
+                contentAlignment = Alignment.TopStart
+            ) {
+                key(engineKey) {
+                    AndroidView(
+                        factory = { host.webView },
+                        modifier = Modifier
+                            .width(session.viewport.cssPx.dp)
+                            .fillMaxHeight()
+                    )
                 }
-            )
+            }
+
+            when {
+                session.rendererCrashed -> Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 4.dp
+                ) {
+                    Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
+                        ErrorState(
+                            title = "Page renderer stopped",
+                            body = "The website's renderer process crashed. " +
+                                "This can happen on heavy pages. The page will reload in a fresh engine.",
+                            retryLabel = "Reload page",
+                            onRetry = {
+                                recoveryUrl = session.url.ifBlank { vm.lastUrl }
+                                engineKey++
+                            }
+                        )
+                    }
+                }
+
+                pageError != null && !session.loading -> Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 4.dp
+                ) {
+                    Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
+                        ErrorState(
+                            title = "Page didn't load",
+                            body = pageError.description + "\n" + pageError.url,
+                            retryLabel = "Try again",
+                            onRetry = { host.reload() }
+                        )
+                    }
+                }
+            }
         }
 
         Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 3.dp) {
@@ -594,9 +641,9 @@ private fun readLabels(array: JSONArray?): List<String> {
     return out
 }
 
-private suspend fun fetchScriptResult(webView: WebView, script: String): String? =
+private suspend fun fetchScriptResult(host: WebViewHost, script: String): String? =
     suspendCancellableCoroutine { continuation ->
-        webView.evaluateJavascript(script) { raw ->
+        host.evaluate(script) { raw ->
             if (continuation.isActive) continuation.resume(decodeJsString(raw))
         }
     }
