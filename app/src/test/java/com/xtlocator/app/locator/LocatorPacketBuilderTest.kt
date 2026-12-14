@@ -65,6 +65,7 @@ class LocatorPacketBuilderTest {
         note: String = "",
         instruction: String = "",
         screenshotPath: String? = null,
+        priority: String = "normal",
         browserSessionId: String = ""
     ): LocatorPacketBuilder.BuildResult =
         LocatorPacketBuilder.build(
@@ -79,6 +80,7 @@ class LocatorPacketBuilderTest {
             webViewVersion = "120",
             androidSdk = 35,
             screenshotPath = screenshotPath,
+            priority = priority,
             browserSessionId = browserSessionId,
             now = 1_700_000_000_000L
         ) ?: error("build returned null")
@@ -230,6 +232,39 @@ class LocatorPacketBuilderTest {
         assertEquals("sess-42", withId.optString("browser_session_id"))
         val withoutId = JSONObject(build(snapshot(elementTarget())).packetJson)
         assertTrue(withoutId.isNull("browser_session_id"))
+    }
+
+    @Test
+    fun priorityIsPassedThroughWhenKnown() {
+        listOf("low", "normal", "high").forEach { value ->
+            val packet = JSONObject(build(snapshot(elementTarget()), priority = value).packetJson)
+            assertEquals(value, packet.optJSONObject("request")!!.optString("priority"))
+        }
+    }
+
+    @Test
+    fun unknownPriorityFallsBackToNormal() {
+        val packet = JSONObject(
+            build(snapshot(elementTarget()), priority = "urgent-now").packetJson
+        )
+        assertEquals("normal", packet.optJSONObject("request")!!.optString("priority"))
+    }
+
+    @Test
+    fun inspectModeRoundTripsInPacket() {
+        val packet = JSONObject(build(snapshot(elementTarget()), mode = "INSPECT").packetJson)
+        assertEquals("INSPECT", packet.optString("mode"))
+        assertEquals("inspect", packet.optJSONObject("request")!!.optString("action"))
+        assertEquals("INSPECT", packet.optJSONObject("action")!!.optString("mode"))
+        assertEquals("", packet.optString("insertion"))
+    }
+
+    @Test
+    fun sampleCliParsesBuilderOutput() {
+        val packet = JSONObject(build(snapshot(elementTarget()), mode = "INSPECT", priority = "high").packetJson)
+        assertEquals("2.0", packet.optString("schema_version"))
+        assertTrue(packet.optJSONArray("targets")!!.length() > 0)
+        assertEquals("xt-locator-capture", packet.optString("schema"))
     }
 
     @Test

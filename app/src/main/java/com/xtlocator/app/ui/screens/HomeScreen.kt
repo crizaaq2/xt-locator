@@ -39,6 +39,7 @@ import com.xtlocator.app.ui.components.relativeTime
 import com.xtlocator.app.ui.theme.XtAmber
 import com.xtlocator.app.ui.theme.XtBlue
 import com.xtlocator.app.ui.theme.XtMint
+import com.xtlocator.app.ui.theme.XtTextDim
 
 @Composable
 fun HomeScreen(vm: AppViewModel, settings: AppSettings) {
@@ -196,5 +197,6 @@ fun HomeScreen(vm: AppViewModel, settings: AppSettings) {
 fun actionColor(action: String) = when (action) {
     "EDIT" -> XtBlue
     "FIX" -> XtAmber
+    "INSPECT" -> XtTextDim
     else -> XtMint
 }

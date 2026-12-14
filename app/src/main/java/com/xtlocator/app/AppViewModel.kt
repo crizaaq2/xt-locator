@@ -231,9 +231,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         note: String,
         instruction: String,
         screenshot: Bitmap?,
+        priority: String = "normal",
         browserSessionId: String = ""
     ): SaveCaptureResult {
-        if (mode !in setOf("EDIT", "FIX", "ADD")) {
+        if (mode !in setOf("EDIT", "FIX", "ADD", "INSPECT")) {
             return SaveCaptureResult(false, message = "Unknown capture mode")
         }
         if (snapshotJson.length > MAX_SNAPSHOT_CHARS) {
@@ -270,6 +271,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             webViewVersion = webViewVersion(app),
             androidSdk = Build.VERSION.SDK_INT,
             screenshotPath = screenshotPath,
+            priority = priority,
             browserSessionId = browserSessionId
         ) ?: return SaveCaptureResult(false, message = "No targets to save")
 
@@ -302,6 +304,53 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun copyCapturePacket(capture: Capture): String {
         copyToClipboard("XT Locator packet", capture.packetJson)
         return "Packet copied"
+    }
+
+    /**
+     * Builds the packet for the current selection without persisting a
+     * capture. Used by Copy Packet, Send to agent and the Advanced
+     * Details preview. Returns null when the selection is not valid.
+     */
+    suspend fun previewPacket(
+        project: Project?,
+        mode: String,
+        insertion: String,
+        snapshotJson: String,
+        note: String,
+        instruction: String,
+        priority: String,
+        browserSessionId: String = ""
+    ): String? {
+        if (mode !in setOf("EDIT", "FIX", "ADD", "INSPECT")) return null
+        if (snapshotJson.length > MAX_SNAPSHOT_CHARS) return null
+        val snapshot = try {
+            JSONObject(snapshotJson)
+        } catch (e: Exception) {
+            return null
+        }
+        val targets = snapshot.optJSONArray("targets")
+        if (targets == null || targets.length() == 0 || targets.length() > 50) return null
+
+        val app = getApplication<Application>()
+        return LocatorPacketBuilder.build(
+            captureId = "preview",
+            project = project,
+            mode = mode,
+            insertion = if (mode == "ADD") insertion else "",
+            snapshot = snapshot,
+            note = note.trim(),
+            instruction = instruction.trim(),
+            appVersion = appVersion(app),
+            webViewVersion = webViewVersion(app),
+            androidSdk = Build.VERSION.SDK_INT,
+            screenshotPath = null,
+            priority = priority,
+            browserSessionId = browserSessionId
+        )?.packetJson
+    }
+
+    fun copyText(label: String, text: String) {
+        copyToClipboard(label, text)
     }
 
     fun copyPrompt(capture: Capture): String {

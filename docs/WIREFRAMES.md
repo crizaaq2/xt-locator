@@ -103,29 +103,41 @@ Not a route — `inspector.js` overlay + contextual bottom bar.
 
 ## 4. Task Composer
 
-Purpose: turn selection + intent into a packet. One primary action: **Save task**.
+Purpose: turn selection + intent into a packet. One primary action: **Create task**.
 
 ```
-┌──────────────────────────────────┐
-│ [✕] New task              [Save]│  Save = {primary}, top-right
-├──────────────────────────────────┤
-│ Action   ( EDIT | FIX | ADD )   │  segmented, default EDIT
-│ Instruction *                   │  multiline, what the agent should do
-│ "Make the login button full…"   │
-├──────────────────────────────────┤
-│ Targets (3)                     │
-│  ✓ header.primary-nav          │  from Inspect selection
-│  ✓ #login-form                 │
-│  ○ + insertion point (20,340)   │
-│  [Edit selection →]             │  returns to Inspect
-├──────────────────────────────────┤
-│ Project ▼  my-web-app           │  pre-filled from browser context
-│ Note (optional)                 │
-├──────────────────────────────────┤
-│ Packet preview (collapsible)    │  schema_version, JSON, copy button
-│ [Copy packet]  [Copy prompt]    │  secondary actions
-└──────────────────────────────────┘
+┌──────────────────────────────────────┐
+│  toolbar · address · [Inspect]       │  browser stays behind composer
+├──────────────────────────────────────┤
+│ (Edit|Fix|Add|Inspect)   3 targets   │  segmented modes, labels, count
+│ insertion (only when Add)            │  before|after|inside|overlay|…
+│ Page: example.com/login              │  current page name
+│  ✓ Save button        [Remove]       │  from Inspect selection
+│  ✓ #login-form        [Remove]       │
+├──────────────────────────────────────┤
+│ [Note / instruction]   [Advanced]    │  toggles
+│ ┌ note (optional) ─────────────────┐ │  suggested title + [Use]
+│ │ Suggested: Edit Save button      │ │  shown only while note is blank
+│ ├ instruction (optional) ──────────┤ │
+│ │ What should change?              │ │
+│ ├ Priority (Low|Normal|High) ──────┤ │  default Normal
+│ ├ Include screenshot        [on/off]│ │  gated by Settings switch
+│ └──────────────────────────────────┘ │
+│                  [Create task]        │  primary
+│        [Copy packet] [Send to agent] │  secondary → clipboard / share sheet
+│ ┌ Advanced Details (collapsible) ───┐ │  live packet JSON, monospace
+│ │ {"schema":"xt-locator-capture"…}  │ │  schema 2.0 preview
+│ └──────────────────────────────────┘ │
+└──────────────────────────────────────┘
 ```
+
+- Suggested title derives from mode + first selection label; tapping **Use**
+  fills the note field and never overwrites typed text.
+- Screenshot is per-capture and disabled when the global Settings switch is off.
+- **Send to agent** shares the packet via the Android share sheet (text/plain);
+  local MCP has no push channel — Send is a plain share intent.
+- Sample CLI: `tools/parse_packet.py` validates a copied packet
+  (exit 0 = valid, 2 = bad JSON, 3 = schema problems).
 
 ## 5. Projects
 

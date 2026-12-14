@@ -15,16 +15,19 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -43,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -86,6 +90,19 @@ private val INSERTIONS = listOf(
     "approximate-point" to "Approx. point"
 )
 
+private val MODE_OPTIONS = listOf(
+    "EDIT" to "Edit",
+    "FIX" to "Fix",
+    "ADD" to "Add",
+    "INSPECT" to "Inspect"
+)
+
+private val PRIORITY_OPTIONS = listOf(
+    "low" to "Low",
+    "normal" to "Normal",
+    "high" to "High"
+)
+
 @Composable
 fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
     val context = LocalContext.current
@@ -119,6 +136,11 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
     var instruction by rememberSaveable { mutableStateOf("") }
     var showFields by rememberSaveable { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
+    var priority by rememberSaveable { mutableStateOf("normal") }
+    var screenshotOn by remember { mutableStateOf(appSettings.screenshots) }
+    var showAdvanced by rememberSaveable { mutableStateOf(false) }
+    var packetPreview by remember { mutableStateOf<String?>(null) }
+    var previewLoading by remember { mutableStateOf(false) }
 
     var injectionReady by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
@@ -377,7 +399,11 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
                     status = "Select at least one target first"
                     return@launch
                 }
-                val bitmap = if (appSettings.screenshots) captureViewport(host.webView) else null
+                val bitmap = if (appSettings.screenshots && screenshotOn) {
+                    captureViewport(host.webView)
+                } else {
+                    null
+                }
                 val result = vm.saveCapture(
                     project = project,
                     mode = mode,
@@ -386,6 +412,7 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
                     note = note,
                     instruction = instruction,
                     screenshot = bitmap,
+                    priority = priority,
                     browserSessionId = browserSessionId
                 )
                 status = result.message
@@ -419,8 +446,73 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
         }
     }
 
+    // Builds the current packet without persisting a capture; used by
+    // Copy packet, Send to agent and the Advanced Details preview.
+    suspend fun buildPreview(): String? {
+        val snapshot = fetchScriptResult(host, SNAPSHOT_SCRIPT)
+        if (snapshot.isNullOrBlank()) return null
+        return vm.previewPacket(
+            project = project,
+            mode = mode,
+            insertion = insertion,
+            snapshotJson = snapshot,
+            note = note,
+            instruction = instruction,
+            priority = priority,
+            browserSessionId = browserSessionId
+        )
+    }
+
+    fun copyPacket() {
+        scope.launch {
+            val packet = buildPreview()
+            if (packet == null) {
+                status = "Select at least one target first"
+                return@launch
+            }
+            vm.copyText("XT Locator packet", packet)
+            status = "Packet copied"
+        }
+    }
+
+    fun sendPacket() {
+        scope.launch {
+            val packet = buildPreview()
+            if (packet == null) {
+                status = "Select at least one target first"
+                return@launch
+            }
+            try {
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, packet)
+                    putExtra(Intent.EXTRA_SUBJECT, "XT Locator task packet")
+                }
+                context.startActivity(Intent.createChooser(send, "Send packet to agent"))
+                status = "Pick an agent app, or use Copy packet"
+            } catch (e: Exception) {
+                status = "No app can receive the packet"
+            }
+        }
+    }
+
     val session = host.session
     val pageError = session.error
+
+    val suggestedTitle = run {
+        val first = selectionLabels.firstOrNull() ?: ""
+        if (first.isBlank()) {
+            ""
+        } else {
+            val verb = when (mode) {
+                "EDIT" -> "Edit"
+                "FIX" -> "Fix"
+                "ADD" -> "Add"
+                else -> "Inspect"
+            }
+            "$verb ${first.take(60)}"
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
         XtTopBar(
@@ -604,11 +696,11 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    listOf("EDIT", "FIX", "ADD").forEach { value ->
+                    MODE_OPTIONS.forEach { (value, label) ->
                         FilterChip(
                             selected = mode == value,
                             onClick = { mode = value },
-                            label = { Text(value) }
+                            label = { Text(label) }
                         )
                     }
                     Spacer(Modifier.width(6.dp))
@@ -639,6 +731,13 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
                 }
 
                 if (selectionLabels.isNotEmpty()) {
+                    Text(
+                        "Page: " + pageTitle.ifBlank { pageUrl.ifBlank { "current page" } },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = XtTextDim,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         selectionLabels.forEachIndexed { index, label ->
                             Row(
@@ -673,8 +772,27 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
                         onValueChange = { note = it },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
-                        label = { Text("Short note (optional)") }
+                        label = { Text("Short title (optional)") }
                     )
+                    if (note.isBlank() && suggestedTitle.isNotBlank()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                "Suggested: $suggestedTitle",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = XtTextDim,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = { note = suggestedTitle }) {
+                                Text("Use")
+                            }
+                        }
+                    }
                     OutlinedTextField(
                         value = instruction,
                         onValueChange = { instruction = it },
@@ -683,6 +801,52 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
                         maxLines = 4,
                         label = { Text("What should change? (optional)") }
                     )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            "Priority",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        PRIORITY_OPTIONS.forEach { (value, label) ->
+                            FilterChip(
+                                selected = priority == value,
+                                onClick = { priority = value },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "Include screenshot",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Text(
+                                if (appSettings.screenshots) {
+                                    "Viewport image stored on this device only."
+                                } else {
+                                    "Disabled in Settings."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = screenshotOn && appSettings.screenshots,
+                            enabled = appSettings.screenshots,
+                            onCheckedChange = { screenshotOn = it }
+                        )
+                    }
                 }
 
                 Row(
@@ -692,9 +856,55 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
                     TextButton(onClick = { showFields = !showFields }) {
                         Text(if (showFields) "Hide note" else "Note / instruction")
                     }
+                    TextButton(onClick = { showAdvanced = !showAdvanced }) {
+                        Text(if (showAdvanced) "Hide details" else "Advanced")
+                    }
                     Spacer(Modifier.weight(1f))
                     Button(onClick = { saveCapture() }, enabled = !saving) {
-                        Text(if (saving) "Saving…" else "Save capture")
+                        Text(if (saving) "Saving…" else "Create task")
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End)
+                ) {
+                    TextButton(onClick = { copyPacket() }) { Text("Copy packet") }
+                    TextButton(onClick = { sendPacket() }) { Text("Send to agent") }
+                }
+
+                if (showAdvanced) {
+                    LaunchedEffect(
+                        showAdvanced,
+                        mode,
+                        insertion,
+                        note,
+                        instruction,
+                        priority,
+                        selectionCount,
+                        lastSnapshotGeneration
+                    ) {
+                        previewLoading = true
+                        packetPreview = buildPreview()
+                        previewLoading = false
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 200.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        Text(
+                            when {
+                                previewLoading -> "Building packet…"
+                                packetPreview != null -> packetPreview!!
+                                else -> "No packet yet — select at least one target."
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = FontFamily.Monospace
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
 

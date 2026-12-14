@@ -34,6 +34,7 @@ object LocatorPacketBuilder {
         webViewVersion: String,
         androidSdk: Int,
         screenshotPath: String?,
+        priority: String = "normal",
         browserSessionId: String = "",
         now: Long = System.currentTimeMillis()
     ): BuildResult? {
@@ -95,7 +96,9 @@ object LocatorPacketBuilder {
                 put("action", mode.lowercase(Locale.US))
                 if (note.isNotBlank()) put("title", note.take(200))
                 put("instruction", instruction)
-                put("priority", "normal")
+                put("priority", priority.lowercase(Locale.US).let {
+                    if (it in setOf("low", "normal", "high")) it else "normal"
+                })
             })
 
             put("evidence", JSONObject().apply {

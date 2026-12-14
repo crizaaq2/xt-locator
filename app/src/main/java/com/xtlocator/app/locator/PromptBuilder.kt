@@ -112,6 +112,7 @@ object PromptBuilder {
     private fun insertionSemantics(mode: String, insertion: String): String = when (mode) {
         "EDIT" -> "Modify the captured element(s) in place. Preserve identity, structure and behavior unless the instruction says otherwise."
         "FIX" -> "Fix the defect visible in the captured element(s). Keep the public interface and surrounding layout stable."
+        "INSPECT" -> "Inspect and report on the captured element(s). Do not modify the page; describe structure, state and any issues found."
         "ADD" -> when (insertion) {
             "before" -> "Insert the new UI immediately before the captured element."
             "after" -> "Insert the new UI immediately after the captured element."
