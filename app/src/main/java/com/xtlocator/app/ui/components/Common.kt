@@ -10,8 +10,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -24,8 +25,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.xtlocator.app.ui.theme.XtElevation
+import com.xtlocator.app.ui.theme.XtShape
+import com.xtlocator.app.ui.theme.XtSpacing
+import com.xtlocator.app.ui.theme.XtStatus
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -80,7 +86,7 @@ fun XtCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(18.dp)
+    val shape = XtShape.md
     val border = BorderStroke(1.dp, colors.outlineVariant)
     if (onClick != null) {
         Surface(
@@ -89,9 +95,9 @@ fun XtCard(
             shape = shape,
             color = colors.surface,
             border = border,
-            tonalElevation = 2.dp
+            tonalElevation = XtElevation.raised
         ) {
-            Column(Modifier.padding(16.dp), content = content)
+            Column(Modifier.padding(XtSpacing.md), content = content)
         }
     } else {
         Surface(
@@ -99,9 +105,9 @@ fun XtCard(
             shape = shape,
             color = colors.surface,
             border = border,
-            tonalElevation = 2.dp
+            tonalElevation = XtElevation.raised
         ) {
-            Column(Modifier.padding(16.dp), content = content)
+            Column(Modifier.padding(XtSpacing.md), content = content)
         }
     }
 }
@@ -110,7 +116,7 @@ fun XtCard(
 fun Pill(text: String, color: Color, modifier: Modifier = Modifier) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(50),
+        shape = XtShape.full,
         color = color.copy(alpha = 0.16f),
         contentColor = color,
         border = BorderStroke(1.dp, color.copy(alpha = 0.45f))
@@ -210,4 +216,96 @@ fun relativeTime(epochMs: Long): String {
     if (days < 30) return "${days}d ago"
     val format = SimpleDateFormat("MMM d, yyyy", Locale.US)
     return format.format(Date(epochMs))
+}
+
+// ---------------------------------------------------------------------------
+// State components (spec Phase 1: loading / empty / error / success)
+// ---------------------------------------------------------------------------
+
+/** Semantic status dot for honest, local status labelling. */
+@Composable
+fun StatusDot(color: Color, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier.size(8.dp),
+        shape = XtShape.full,
+        color = color
+    ) {}
+}
+
+/** Centered loading indicator with optional label. */
+@Composable
+fun LoadingState(label: String = "Loading…", modifier: Modifier = Modifier) {
+    Column(
+        modifier.fillMaxWidth().padding(vertical = XtSpacing.lg),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        CircularProgressIndicator(
+            modifier = Modifier.size(28.dp),
+            strokeWidth = 2.dp,
+            color = MaterialTheme.colorScheme.primary
+        )
+        Spacer(Modifier.height(XtSpacing.xs))
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
+/** Centered error state with retry action. */
+@Composable
+fun ErrorState(
+    title: String,
+    body: String,
+    retryLabel: String? = null,
+    onRetry: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier.fillMaxWidth().padding(vertical = XtSpacing.lg),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        StatusDot(XtStatus.Error, Modifier.size(10.dp))
+        Spacer(Modifier.height(XtSpacing.xs))
+        Text(
+            title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.error
+        )
+        Spacer(Modifier.height(XtSpacing.xxs))
+        Text(
+            body,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
+        )
+        if (retryLabel != null && onRetry != null) {
+            Spacer(Modifier.height(XtSpacing.sm))
+            TextButton(onClick = onRetry) { Text(retryLabel) }
+        }
+    }
+}
+
+/** Inline success banner (e.g. "Copied", "Exported"). */
+@Composable
+fun SuccessBanner(message: String, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = XtShape.sm,
+        color = XtStatus.Success.copy(alpha = 0.14f),
+        contentColor = MaterialTheme.colorScheme.onSurface
+    ) {
+        Row(
+            Modifier.padding(horizontal = XtSpacing.sm, vertical = XtSpacing.xs),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(XtSpacing.xs)
+        ) {
+            StatusDot(XtStatus.Success)
+            Text(message, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
 }

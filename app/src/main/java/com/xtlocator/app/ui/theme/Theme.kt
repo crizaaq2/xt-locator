@@ -11,16 +11,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 
-val XtBlue = Color(0xFF4F8CFF)
-val XtMint = Color(0xFF7BE0C3)
-val XtAmber = Color(0xFFFFC466)
-val XtRed = Color(0xFFFF6B6B)
-val XtInk = Color(0xFF0B1020)
-val XtSurface = Color(0xFF141B31)
-val XtSurfaceHigh = Color(0xFF1D2742)
-val XtOutline = Color(0xFF33405F)
-val XtTextDim = Color(0xFFA8B3CC)
-
 private val DarkColors = darkColorScheme(
     primary = XtBlue,
     onPrimary = Color(0xFF06132E),
@@ -41,7 +31,18 @@ private val DarkColors = darkColorScheme(
     surfaceVariant = XtSurfaceHigh,
     onSurfaceVariant = XtTextDim,
     outline = XtOutline,
-    outlineVariant = Color(0xFF25314D)
+    outlineVariant = Color(0xFF25314D),
+    // Semantic status roles (spec Phase 1 tokens)
+    tertiaryContainer = Color(0xFF3A2A00),
+    onTertiaryContainer = Color(0xFFFFE2B0),
+    errorContainer = Color(0xFF4A1515),
+    onErrorContainer = Color(0xFFFFD9D9),
+    surfaceContainerLowest = Color(0xFF090E1C),
+    surfaceContainerLow = Color(0xFF101730),
+    surfaceContainer = XtSurface,
+    surfaceContainerHigh = XtSurfaceHigh,
+    surfaceContainerHighest = Color(0xFF243052),
+    scrim = Color(0xFF000000)
 )
 
 private val LightColors = lightColorScheme(
@@ -63,7 +64,19 @@ private val LightColors = lightColorScheme(
     onSurface = Color(0xFF141A26),
     surfaceVariant = Color(0xFFE7ECF7),
     onSurfaceVariant = Color(0xFF4A5570),
-    outline = Color(0xFF9AA6C0)
+    outline = Color(0xFF9AA6C0),
+    outlineVariant = Color(0xFFD5DCF0),
+    // Semantic status roles (spec Phase 1 tokens)
+    tertiaryContainer = Color(0xFFFFE7B8),
+    onTertiaryContainer = Color(0xFF2A1B00),
+    errorContainer = Color(0xFFFDDCDA),
+    onErrorContainer = Color(0xFF410002),
+    surfaceContainerLowest = Color.White,
+    surfaceContainerLow = Color(0xFFF1F4FC),
+    surfaceContainer = Color(0xFFF7F9FE),
+    surfaceContainerHigh = Color(0xFFE7ECF7),
+    surfaceContainerHighest = Color(0xFFDDE3F5),
+    scrim = Color(0xFF000000)
 )
 
 @Composable
@@ -81,5 +94,9 @@ fun XTTheme(themeMode: String, content: @Composable () -> Unit) {
         dark -> DarkColors
         else -> LightColors
     }
-    MaterialTheme(colorScheme = colors, content = content)
+    MaterialTheme(
+        colorScheme = colors,
+        typography = XtTypography,
+        content = content
+    )
 }
