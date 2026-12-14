@@ -20,6 +20,7 @@ import com.xtlocator.app.locator.LocatorPacketBuilder
 import com.xtlocator.app.locator.PromptBuilder
 import com.xtlocator.app.mcp.McpServer
 import com.xtlocator.app.ui.Screen
+import com.xtlocator.app.ui.Tab
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -103,18 +104,46 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---------------------------------------------------------------- navigation
 
+    /** Last browser context, restored when the Browser tab is re-selected. */
+    private var lastBrowser: Screen.Browser = Screen.Browser(null, null)
+
+    private fun rememberBrowserContext() {
+        (_screen.value as? Screen.Browser)?.let { lastBrowser = it }
+    }
+
     fun navigate(next: Screen) {
         if (next == _screen.value) return
+        rememberBrowserContext()
         backStack.addLast(_screen.value)
         _screen.value = next
     }
 
     fun back() {
+        rememberBrowserContext()
         val previous = backStack.removeLastOrNull()
         _screen.value = previous ?: Screen.Home
     }
 
+    /**
+     * Bottom-nav tab switch: replaces the current screen, drops the detail stack
+     * and restores the Browser tab's last context.
+     */
+    fun switchTab(tab: Tab) {
+        rememberBrowserContext()
+        val current = _screen.value
+        val target = when (tab) {
+            Tab.HOME -> Screen.Home
+            Tab.BROWSER -> if (current is Screen.Browser) current else lastBrowser
+            Tab.PROJECTS -> Screen.Projects
+            Tab.ACTIVITY -> Screen.Activity
+        }
+        if (target == current) return
+        backStack.clear()
+        _screen.value = target
+    }
+
     fun goHome() {
+        rememberBrowserContext()
         backStack.clear()
         _screen.value = Screen.Home
     }

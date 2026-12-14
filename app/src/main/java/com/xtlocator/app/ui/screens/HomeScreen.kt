@@ -27,9 +27,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.xtlocator.app.AppViewModel
 import com.xtlocator.app.data.AppSettings
-import com.xtlocator.app.data.Project
 import com.xtlocator.app.security.UrlValidator
 import com.xtlocator.app.ui.Screen
+import com.xtlocator.app.ui.Tab
 import com.xtlocator.app.ui.components.EmptyState
 import com.xtlocator.app.ui.components.Pill
 import com.xtlocator.app.ui.components.SectionHeader
@@ -46,9 +46,6 @@ fun HomeScreen(vm: AppViewModel, settings: AppSettings) {
     val captures by vm.repository.captures.collectAsState()
     var quickUrl by rememberSaveable { mutableStateOf("") }
     var quickError by remember { mutableStateOf<String?>(null) }
-    val counts = remember(captures) {
-        captures.groupingBy { it.projectId }.eachCount()
-    }
 
     Column(Modifier.fillMaxWidth()) {
         XtTopBar(
@@ -134,40 +131,9 @@ fun HomeScreen(vm: AppViewModel, settings: AppSettings) {
             }
 
             item {
-                SectionHeader("Projects") {
-                    TextButton(onClick = { vm.navigate(Screen.ProjectEdit(null)) }) {
-                        Text("New project")
-                    }
-                }
-            }
-
-            if (projects.isEmpty()) {
-                item {
-                    XtCard {
-                        EmptyState(
-                            title = "No projects yet",
-                            body = "A project stores the base URL, framework, design tokens and coding rules " +
-                                "that travel with every capture.",
-                            actionLabel = "Create the first project",
-                            onAction = { vm.navigate(Screen.ProjectEdit(null)) }
-                        )
-                    }
-                }
-            } else {
-                items(projects, key = { it.id }) { project ->
-                    ProjectRow(
-                        project = project,
-                        captureCount = counts[project.id] ?: 0,
-                        onOpen = { vm.openProject(project) },
-                        onEdit = { vm.navigate(Screen.ProjectEdit(project.id)) }
-                    )
-                }
-            }
-
-            item {
                 SectionHeader("Recent captures") {
                     if (captures.isNotEmpty()) {
-                        TextButton(onClick = { vm.navigate(Screen.Captures) }) { Text("View all") }
+                        TextButton(onClick = { vm.switchTab(Tab.ACTIVITY) }) { Text("View all") }
                     }
                 }
             }
@@ -222,49 +188,6 @@ fun HomeScreen(vm: AppViewModel, settings: AppSettings) {
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ProjectRow(
-    project: Project,
-    captureCount: Int,
-    onOpen: () -> Unit,
-    onEdit: () -> Unit
-) {
-    XtCard(onClick = onOpen) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    project.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (project.baseUrl.isNotBlank()) {
-                    Text(
-                        project.baseUrl,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                if (project.framework.isNotBlank()) {
-                    Text(
-                        project.framework,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-            Column(horizontalAlignment = androidx.compose.ui.Alignment.End) {
-                Pill("$captureCount", XtBlue)
-                Spacer(Modifier.height(4.dp))
-                TextButton(onClick = onEdit) { Text("Edit") }
             }
         }
     }

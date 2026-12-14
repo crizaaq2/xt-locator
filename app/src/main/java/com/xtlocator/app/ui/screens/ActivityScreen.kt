@@ -38,7 +38,7 @@ import com.xtlocator.app.ui.theme.XtMint
 import com.xtlocator.app.ui.theme.XtRed
 
 @Composable
-fun CapturesScreen(vm: AppViewModel) {
+fun ActivityScreen(vm: AppViewModel) {
     val projects by vm.repository.projects.collectAsState()
     val captures by vm.repository.captures.collectAsState()
     var filter by remember { mutableStateOf("all") }
@@ -49,9 +49,8 @@ fun CapturesScreen(vm: AppViewModel) {
 
     Column(Modifier.fillMaxSize()) {
         XtTopBar(
-            title = "Captures",
-            subtitle = "${filtered.size} saved",
-            onBack = { vm.back() }
+            title = "Activity",
+            subtitle = "${filtered.size} saved"
         )
         if (captures.isNotEmpty()) {
             LazyRow(
