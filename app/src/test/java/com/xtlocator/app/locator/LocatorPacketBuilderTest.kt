@@ -161,7 +161,7 @@ class LocatorPacketBuilderTest {
         assertEquals("#save-btn", target.optJSONObject("locators")!!.optString("css"))
         assertEquals(4, target.optJSONObject("geometry")!!.optJSONObject("rect")!!.optInt("x"))
         assertNotNull(target.optJSONObject("attributes"))
-        assertNotNull(target.optJSONObject("fingerprint"))
+        assertEquals("abc123", target.optString("fingerprint"))
     }
 
     @Test
