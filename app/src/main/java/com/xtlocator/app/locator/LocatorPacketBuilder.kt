@@ -11,6 +11,8 @@ import java.util.TimeZone
 
 object LocatorPacketBuilder {
 
+    const val SCHEMA_VERSION = "2.0"
+
     data class BuildResult(
         val packetJson: String,
         val pageFingerprint: String,
@@ -32,24 +34,36 @@ object LocatorPacketBuilder {
         webViewVersion: String,
         androidSdk: Int,
         screenshotPath: String?,
+        browserSessionId: String = "",
         now: Long = System.currentTimeMillis()
     ): BuildResult? {
-        val targets = snapshot.optJSONArray("targets")
-        if (targets == null || targets.length() == 0) return null
+        val rawTargets = snapshot.optJSONArray("targets")
+        if (rawTargets == null || rawTargets.length() == 0) return null
 
-        val page = snapshot.optJSONObject("page") ?: JSONObject()
+        val targets = JSONArray()
+        for (i in 0 until rawTargets.length()) {
+            val t = rawTargets.optJSONObject(i) ?: continue
+            targets.put(normalizeTarget(t))
+        }
+        if (targets.length() == 0) return null
+
+        val page = enrichPage(snapshot.optJSONObject("page") ?: JSONObject())
         val pageUrl = page.optString("url", "")
         val pageTitle = page.optString("title", "")
         val fingerprint = fingerprint(pageUrl, pageTitle, targets)
 
         val packet = JSONObject().apply {
             put("schema", "xt-locator-capture")
-            put("schema_version", "1.0")
+            put("schema_version", SCHEMA_VERSION)
             put("capture_id", captureId)
             put("created_at", isoTimestamp(now))
             put("created_at_epoch_ms", now)
             put("mode", mode)
             put("insertion", insertion)
+            put(
+                "browser_session_id",
+                if (browserSessionId.isBlank()) JSONObject.NULL else browserSessionId
+            )
 
             put("project", JSONObject().apply {
                 if (project == null) {
@@ -76,6 +90,19 @@ object LocatorPacketBuilder {
             })
 
             put("page", page)
+
+            put("request", JSONObject().apply {
+                put("action", mode.lowercase(Locale.US))
+                if (note.isNotBlank()) put("title", note.take(200))
+                put("instruction", instruction)
+                put("priority", "normal")
+            })
+
+            put("evidence", JSONObject().apply {
+                put("screenshot_ref", screenshotPath ?: JSONObject.NULL)
+                put("screenshot_consent", screenshotPath != null)
+            })
+
             put("action", JSONObject().apply {
                 put("mode", mode)
                 put("insertion", insertion)
@@ -128,6 +155,117 @@ object LocatorPacketBuilder {
             pageUrl = pageUrl,
             pageTitle = pageTitle
         )
+    }
+
+    /**
+     * Deep-copies a snapshot target and fills the schema 2.0 normalized
+     * fields while preserving every legacy field PromptBuilder, McpServer
+     * and CaptureDetailScreen already read.
+     */
+    fun normalizeTarget(target: JSONObject): JSONObject {
+        val out = JSONObject(target.toString())
+        val kind = target.optString("kind", "element").ifBlank { "element" }
+
+        if (out.optString("target_type").isBlank()) out.put("target_type", kind)
+        if (!out.has("stable_xt_id")) out.put("stable_xt_id", target.optString("xt_id", ""))
+        if (!out.has("existing_html_id")) out.put("existing_html_id", target.optString("html_id", ""))
+        if (!out.has("runtime_target_id")) out.put("runtime_target_id", "")
+        if (!out.has("selector_candidates")) out.put("selector_candidates", JSONArray())
+        if (!out.has("ancestor_summary")) {
+            out.put("ancestor_summary", ancestorSummary(target.optJSONArray("ancestors")))
+        }
+
+        val geometry = target.optJSONObject("geometry")
+        val rect = geometry?.optJSONObject("rect")
+        if (!out.has("rect_viewport") && rect != null) {
+            out.put("rect_viewport", JSONObject(rect.toString()))
+        }
+        val pageRect = geometry?.optJSONObject("page_rect")
+        if (!out.has("rect_document") && pageRect != null) {
+            out.put("rect_document", JSONObject(pageRect.toString()))
+        }
+
+        if (out.optJSONObject("confidence") == null) {
+            out.put("confidence", JSONObject().apply {
+                put("level", "low")
+                put("score", 0)
+                put("basis", "no-locator-candidates")
+            })
+        }
+        if (!out.has("stale")) out.put("stale", false)
+        if (!out.has("stale_reasons")) out.put("stale_reasons", JSONArray())
+        return out
+    }
+
+    private fun ancestorSummary(ancestors: JSONArray?): String {
+        if (ancestors == null || ancestors.length() == 0) return ""
+        val parts = mutableListOf<String>()
+        for (i in 0 until ancestors.length()) {
+            val a = ancestors.optJSONObject(i) ?: continue
+            val tag = a.optString("tag", "")
+            if (tag.isBlank()) continue
+            val id = a.optString("id", "")
+            parts += if (id.isBlank()) tag else "$tag#$id"
+        }
+        return parts.joinToString(" > ").take(300)
+    }
+
+    /**
+     * Adds the schema 2.0 page fields (origin, route, scroll) to a copy of
+     * the inspector's pageInfo without dropping any legacy page keys.
+     */
+    fun enrichPage(page: JSONObject): JSONObject {
+        val out = JSONObject(page.toString())
+        if (out.optString("origin").isBlank()) {
+            out.put("origin", originOf(out.optString("url", "")))
+        }
+        if (out.optString("route").isBlank()) {
+            out.put("route", routeOf(out.optString("url", "")))
+        }
+        if (!out.has("scroll")) {
+            val viewport = out.optJSONObject("viewport")
+            out.put("scroll", JSONObject().apply {
+                put("x", viewport?.optInt("scroll_x", 0) ?: 0)
+                put("y", viewport?.optInt("scroll_y", 0) ?: 0)
+            })
+        }
+        return out
+    }
+
+    fun originOf(url: String): String {
+        if (url.isBlank()) return ""
+        return try {
+            val uri = java.net.URI(url)
+            val scheme = uri.scheme?.lowercase(Locale.US) ?: return ""
+            val host = uri.host ?: return ""
+            val port = uri.port
+            if (port == -1 || port == defaultPort(scheme)) {
+                "$scheme://$host"
+            } else {
+                "$scheme://$host:$port"
+            }
+        } catch (e: Exception) {
+            ""
+        }
+    }
+
+    fun routeOf(url: String): String {
+        if (url.isBlank()) return ""
+        return try {
+            val uri = java.net.URI(url)
+            val path = uri.path ?: ""
+            if (path.isEmpty()) "/" else path
+        } catch (e: Exception) {
+            ""
+        }
+    }
+
+    private fun defaultPort(scheme: String): Int = when (scheme) {
+        "http" -> 80
+        "https" -> 443
+        "ws" -> 80
+        "wss" -> 443
+        else -> -1
     }
 
     fun fingerprint(pageUrl: String, pageTitle: String, targets: JSONArray): String {

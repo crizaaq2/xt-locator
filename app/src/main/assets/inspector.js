@@ -11,7 +11,7 @@
   if (window.__xtLocatorInstalled) return;
   window.__xtLocatorInstalled = true;
 
-  var VERSION = "1.0.0";
+  var VERSION = "2.0.0";
   var MAX_TARGETS = 50;
   var state = {
     active: false,
@@ -21,7 +21,10 @@
     generation: 0,
     hoverEl: null,
     drag: null,
-    suppressClick: false
+    suppressClick: false,
+    history: [],
+    resize: null,
+    seq: 0
   };
 
   var host = null;
@@ -64,7 +67,11 @@
       ".badge{position:fixed;min-width:18px;height:18px;padding:0 4px;border-radius:9px;",
       "background:#4F8CFF;color:#06132E;font:700 11px/18px -apple-system,",
       "BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;text-align:center;",
-      "pointer-events:none;box-shadow:0 1px 4px rgba(0,0,0,0.4);}"
+      "pointer-events:none;box-shadow:0 1px 4px rgba(0,0,0,0.4);}",
+      ".handle{position:fixed;box-sizing:border-box;width:22px;height:22px;",
+      "margin:-11px 0 0 -11px;border-radius:50%;background:#FFFFFF;",
+      "border:2px solid #4F8CFF;pointer-events:auto;cursor:grab;",
+      "box-shadow:0 1px 4px rgba(0,0,0,0.4);}"
     ].join("");
     root.appendChild(style);
     hoverBox = document.createElement("div");
@@ -105,6 +112,170 @@
 
   function hide(el) {
     if (el) el.style.display = "none";
+  }
+
+  function emit(type, extra) {
+    var bridge = window.XTNative;
+    if (!bridge || typeof bridge.postEvent !== "function") return;
+    try {
+      var payload = {
+        v: 2,
+        type: type,
+        generation: state.generation,
+        count: state.selections.length
+      };
+      if (extra) {
+        for (var key in extra) {
+          if (Object.prototype.hasOwnProperty.call(extra, key)) payload[key] = extra[key];
+        }
+      }
+      bridge.postEvent(JSON.stringify(payload));
+    } catch (e) {
+      // never throw from the bridge boundary
+    }
+  }
+
+  function newRuntimeId() {
+    state.seq++;
+    return "rt-" + state.seq.toString(36) + "-" + Date.now().toString(36);
+  }
+
+  function matchCount(selector) {
+    if (!selector) return -1;
+    try {
+      return document.querySelectorAll(selector).length;
+    } catch (e) {
+      return -1;
+    }
+  }
+
+  function locatorCandidates(el) {
+    var out = [];
+    function push(strategy, selector, stable) {
+      if (!selector) return;
+      var count = matchCount(selector);
+      out.push({
+        strategy: strategy,
+        selector: selector,
+        match_count: count,
+        unique: count === 1,
+        stable: stable === true
+      });
+    }
+    var xtId = el.getAttribute("data-xt-id");
+    if (xtId) push("data-xt-id", '[data-xt-id="' + cssAttr(xtId) + '"]', true);
+    if (el.id && /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(el.id)) {
+      push("html-id", idSelector(el.id), true);
+    }
+    var testAttr = el.getAttribute("data-testid") || el.getAttribute("data-test") || el.getAttribute("data-cy");
+    if (testAttr) {
+      var attrName = el.getAttribute("data-testid") ? "data-testid"
+        : (el.getAttribute("data-test") ? "data-test" : "data-cy");
+      push("test-id", "[" + attrName + '="' + cssAttr(testAttr) + '"]', true);
+    }
+    var role = implicitRole(el, el.tagName.toLowerCase());
+    var name = accessibleName(el);
+    if (role && role !== "generic" && name && name.length <= 80) {
+      push("role-name", '[role="' + cssAttr(role) + '"][aria-label="' + cssAttr(name) + '"]', false);
+    }
+    push("css-path", cssSelector(el), false);
+    return out;
+  }
+
+  function confidenceFor(candidates, context) {
+    context = context || {};
+    var usable = [];
+    candidates.forEach(function (c) {
+      if (c.selector && c.match_count > 0) usable.push(c);
+    });
+    var primary = usable.length > 0 ? usable[0] : null;
+    if (primary && primary.match_count > 1) {
+      return {
+        level: "ambiguous",
+        reasons: [primary.strategy + " matches " + primary.match_count + " elements — refine the target"]
+      };
+    }
+    var stableUnique = usable.filter(function (c) {
+      return c.unique && c.stable;
+    });
+    if (stableUnique.length > 0) {
+      return {
+        level: "high",
+        reasons: ["unique " + stableUnique[0].strategy + " matches this element only"]
+      };
+    }
+    var uniqueSel = usable.filter(function (c) { return c.unique; });
+    var signals = 0;
+    if (context.name) signals++;
+    if (context.role && context.role !== "generic") signals++;
+    if (context.text) signals++;
+    if (uniqueSel.length >= 2) {
+      return {
+        level: "medium",
+        reasons: [uniqueSel.length + " independent selectors match this element"]
+      };
+    }
+    if (uniqueSel.length === 1 && signals >= 1) {
+      return {
+        level: "medium",
+        reasons: ["unique structural selector plus accessible name/role"]
+      };
+    }
+    return {
+      level: "low",
+      reasons: [uniqueSel.length === 0
+        ? "no unique selector — geometry/DOM path only"
+        : "single structural selector without corroborating name/role"]
+    };
+  }
+
+  function captureBaseline(el) {
+    if (!el || el.nodeType !== 1) return null;
+    var rect = el.getBoundingClientRect();
+    var css = "";
+    try { css = cssSelector(el); } catch (e) { css = ""; }
+    return {
+      css: css,
+      width: Math.round(rect.width),
+      height: Math.round(rect.height)
+    };
+  }
+
+  function pushHistory(entry) {
+    if (!state.active) return;
+    state.history.push(entry);
+    if (state.history.length > 100) state.history.shift();
+  }
+
+  function revalidateTarget(target, selection) {
+    var reasons = [];
+    if (selection.kind === "element") {
+      var el = selection.el;
+      if (!el || !el.isConnected) {
+        reasons.push("element detached from the document");
+      } else {
+        var baseline = selection.baseline;
+        if (baseline && baseline.css) {
+          var current = "";
+          try { current = cssSelector(el); } catch (e) { current = ""; }
+          if (current && current !== baseline.css) {
+            reasons.push("element structure changed since capture");
+          }
+        }
+        if (baseline && typeof baseline.width === "number") {
+          var rect = el.getBoundingClientRect();
+          if (Math.abs(rect.width - baseline.width) > 4 || Math.abs(rect.height - baseline.height) > 4) {
+            reasons.push("element size changed since capture");
+          }
+        }
+      }
+    } else if (selection.kind === "point") {
+      if (selection.el && !selection.el.isConnected) {
+        reasons.push("underlying element detached since capture");
+      }
+    }
+    target.stale = reasons.length > 0;
+    target.stale_reasons = reasons;
   }
 
   function collapse(value, max) {
@@ -561,20 +732,40 @@
       tag, el.id || "", el.getAttribute("data-xt-id") || "", testIdOf(el),
       locators.css, geometry.rect.width + "x" + geometry.rect.height
     ].join("|"));
+    var name = accessibleName(el);
+    var role = implicitRole(el, tag);
+    var candidates = locatorCandidates(el);
+    var confidence = confidenceFor(candidates, {
+      name: name,
+      role: role,
+      text: textFor(el)
+    });
+    locators.candidates = candidates;
+    var selectorCandidates = [];
+    candidates.forEach(function (c) {
+      if (c.selector) selectorCandidates.push(c.selector);
+    });
     return {
       kind: "element",
+      target_type: "element",
       tag: tag,
-      role: implicitRole(el, tag),
-      accessible_name: accessibleName(el),
+      role: role,
+      accessible_name: name,
       label: label,
       text: textFor(el),
       semantic_id: el.getAttribute("data-xt-id") || el.id || testIdOf(el) || "",
       xt_id: el.getAttribute("data-xt-id") || "",
       test_id: testIdOf(el),
+      html_id: el.id || "",
+      runtime_target_id: "",
       stable_instance_key: el.getAttribute("data-xt-key") ||
         el.getAttribute("data-key") || "",
       attributes: attributesFor(el),
       locators: locators,
+      selector_candidates: selectorCandidates,
+      confidence: confidence,
+      stale: false,
+      stale_reasons: [],
       dom_path: domPath(el),
       ancestors: ancestorsFor(el),
       nearby_siblings: siblingsFor(el),
@@ -621,7 +812,10 @@
   function addSelection(selection) {
     if (!state.active) return;
     if (!selection) return;
-    if (!state.multi) state.selections = [];
+    if (!state.multi && state.selections.length > 0) {
+      pushHistory({ op: "clear", selections: state.selections.slice() });
+      state.selections = [];
+    }
     var signature = selectionSignature(selection);
     for (var i = 0; i < state.selections.length; i++) {
       if (state.selections[i].signature === signature) {
@@ -637,15 +831,104 @@
     }
     selection.signature = signature;
     selection.label = selectionLabel(selection);
+    selection.runtimeTargetId = newRuntimeId();
+    if (selection.kind === "element") {
+      selection.baseline = captureBaseline(selection.el);
+    }
     state.selections.push(selection);
+    pushHistory({ op: "add", selection: selection });
     state.generation++;
     renderSelections();
+    emit("selection_changed", { reason: "add" });
   }
 
-  function clearSelections() {
+  function clearSelections(recordHistory) {
+    if (recordHistory !== false && state.selections.length > 0) {
+      pushHistory({ op: "clear", selections: state.selections.slice() });
+    }
     state.selections = [];
     state.generation++;
     renderSelections();
+    emit("selection_changed", { reason: "clear" });
+  }
+
+  function removeAt(index) {
+    if (index < 0 || index >= state.selections.length) return false;
+    var removed = state.selections.splice(index, 1)[0];
+    pushHistory({ op: "remove", index: index, selection: removed });
+    state.generation++;
+    renderSelections();
+    emit("selection_changed", { reason: "remove" });
+    return true;
+  }
+
+  function undo() {
+    if (state.history.length === 0) return false;
+    var entry = state.history.pop();
+    if (entry.op === "add") {
+      state.selections = state.selections.filter(function (s) {
+        return s !== entry.selection;
+      });
+    } else if (entry.op === "remove") {
+      var idx = Math.min(entry.index, state.selections.length);
+      state.selections.splice(idx, 0, entry.selection);
+    } else if (entry.op === "clear") {
+      state.selections = entry.selections.slice();
+    } else if (entry.op === "mutate") {
+      var s = entry.selection;
+      var b = entry.before;
+      if (state.selections.indexOf(s) === -1) return false;
+      if (b.kind !== undefined) s.kind = b.kind;
+      if (b.el !== undefined) s.el = b.el;
+      if (b.containerEl !== undefined) s.containerEl = b.containerEl;
+      if (b.rectPage !== undefined) s.rectPage = b.rectPage;
+      if (b.xPage !== undefined) s.xPage = b.xPage;
+      if (b.yPage !== undefined) s.yPage = b.yPage;
+      if (b.signature !== undefined) s.signature = b.signature;
+      if (b.label !== undefined) s.label = b.label;
+      if (b.baseline !== undefined) s.baseline = b.baseline;
+    } else {
+      return false;
+    }
+    state.generation++;
+    renderSelections();
+    emit("selection_changed", { reason: "undo" });
+    return true;
+  }
+
+  function cycleSelection(dir) {
+    if (!state.active || state.selections.length === 0) return false;
+    var sel = state.selections[state.selections.length - 1];
+    var el = sel.el;
+    if (!el || el.nodeType !== 1 || !el.isConnected) return false;
+    var next = dir === "parent" ? el.parentElement : el.firstElementChild;
+    if (!next || next === document.documentElement || next === document.body) return false;
+    if (host && (next === host || host.contains(next))) return false;
+    pushHistory({
+      op: "mutate",
+      selection: sel,
+      before: {
+        kind: sel.kind,
+        el: sel.el,
+        containerEl: sel.containerEl,
+        rectPage: sel.rectPage,
+        xPage: sel.xPage,
+        yPage: sel.yPage,
+        signature: sel.signature,
+        label: sel.label,
+        baseline: sel.baseline
+      }
+    });
+    sel.kind = "element";
+    sel.el = next;
+    sel.containerEl = null;
+    sel.signature = selectionSignature(sel);
+    sel.label = selectionLabel(sel);
+    sel.baseline = captureBaseline(next);
+    state.generation++;
+    renderSelections();
+    emit("selection_changed", { reason: "cycle" });
+    return true;
   }
 
   function rectForSelection(selection) {
@@ -696,6 +979,23 @@
       badge.style.display = "block";
       selLayer.appendChild(badge);
     });
+    // Resize handles appear only for a single selected region.
+    if (state.selections.length === 1 && state.selections[0].kind === "region") {
+      var onlyRect = rectForSelection(state.selections[0]);
+      if (onlyRect) {
+        ["nw", "ne", "sw", "se"].forEach(function (corner) {
+          var handle = document.createElement("div");
+          handle.className = "handle";
+          handle.setAttribute("data-xt-handle", corner);
+          var hx = corner.indexOf("w") >= 0 ? onlyRect.left : onlyRect.left + onlyRect.width;
+          var hy = corner.indexOf("n") >= 0 ? onlyRect.top : onlyRect.top + onlyRect.height;
+          handle.style.left = Math.round(hx) + "px";
+          handle.style.top = Math.round(hy) + "px";
+          handle.style.display = "block";
+          selLayer.appendChild(handle);
+        });
+      }
+    }
   }
 
   function scheduleRender() {
@@ -746,8 +1046,61 @@
     setRect(regionBox, { left: left, top: top, width: width, height: height });
   }
 
+  function handleCornerOf(event) {
+    if (event.composedPath) {
+      try {
+        var path = event.composedPath();
+        for (var i = 0; i < Math.min(path.length, 6); i++) {
+          var node = path[i];
+          if (node && node.nodeType === 1 && node.getAttribute) {
+            var corner = node.getAttribute("data-xt-handle");
+            if (corner) return corner;
+          }
+          if (node === document || node === document.documentElement) break;
+        }
+      } catch (e) {
+        // fall through to target check
+      }
+    }
+    var t = event.target;
+    if (t && t.nodeType === 1 && t.getAttribute) {
+      return t.getAttribute("data-xt-handle");
+    }
+    return null;
+  }
+
   function onPointerMove(event) {
     if (!state.active) return;
+    if (state.resize) {
+      var r = state.resize;
+      var dx = event.clientX - r.startX;
+      var dy = event.clientY - r.startY;
+      var x = r.orig.x;
+      var y = r.orig.y;
+      var w = r.orig.w;
+      var h = r.orig.h;
+      if (r.corner.indexOf("e") >= 0) w = r.orig.w + dx;
+      if (r.corner.indexOf("s") >= 0) h = r.orig.h + dy;
+      if (r.corner.indexOf("w") >= 0) {
+        w = r.orig.w - dx;
+        x = r.orig.x + dx;
+      }
+      if (r.corner.indexOf("n") >= 0) {
+        h = r.orig.h - dy;
+        y = r.orig.y + dy;
+      }
+      if (w < 8) {
+        if (r.corner.indexOf("w") >= 0) x = r.orig.x + r.orig.w - 8;
+        w = 8;
+      }
+      if (h < 8) {
+        if (r.corner.indexOf("n") >= 0) y = r.orig.y + r.orig.h - 8;
+        h = 8;
+      }
+      r.selection.rectPage = { x: x, y: y, width: w, height: h };
+      scheduleRender();
+      return;
+    }
     if (state.drag) {
       state.drag.curX = event.clientX;
       state.drag.curY = event.clientY;
@@ -765,8 +1118,49 @@
   }
 
   function onPointerDown(event) {
-    if (!state.active || state.tool !== "region") return;
+    if (!state.active) return;
     if (event.button !== undefined && event.button !== 0) return;
+    var handleCorner = handleCornerOf(event);
+    if (handleCorner) {
+      if (state.selections.length !== 1) return;
+      var sel = state.selections[0];
+      if (sel.kind !== "region") return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.stopImmediatePropagation) event.stopImmediatePropagation();
+      state.suppressClick = true;
+      window.setTimeout(function () { state.suppressClick = false; }, 80);
+      pushHistory({
+        op: "mutate",
+        selection: sel,
+        before: {
+          kind: sel.kind,
+          rectPage: {
+            x: sel.rectPage.x,
+            y: sel.rectPage.y,
+            width: sel.rectPage.width,
+            height: sel.rectPage.height
+          },
+          signature: sel.signature,
+          label: sel.label
+        }
+      });
+      state.resize = {
+        selection: sel,
+        corner: handleCorner,
+        startX: event.clientX,
+        startY: event.clientY,
+        orig: {
+          x: sel.rectPage.x,
+          y: sel.rectPage.y,
+          w: sel.rectPage.width,
+          h: sel.rectPage.height
+        }
+      };
+      hideHover();
+      return;
+    }
+    if (state.tool !== "region") return;
     event.preventDefault();
     event.stopPropagation();
     state.drag = {
@@ -781,6 +1175,17 @@
   }
 
   function onPointerUp(event) {
+    if (state.resize) {
+      var resized = state.resize;
+      state.resize = null;
+      var rsel = resized.selection;
+      rsel.signature = selectionSignature(rsel);
+      rsel.label = selectionLabel(rsel);
+      state.generation++;
+      renderSelections();
+      emit("selection_changed", { reason: "resize" });
+      return;
+    }
     if (!state.active || !state.drag) return;
     var drag = state.drag;
     state.drag = null;
@@ -865,6 +1270,7 @@
         semantic_id: "",
         xt_id: "",
         test_id: "",
+        html_id: "",
         stable_instance_key: "",
         attributes: {},
         locators: { css: "", xpath: "" },
@@ -929,6 +1335,7 @@
       base = {
         kind: "point", tag: "#point", role: "generic", accessible_name: "",
         label: "Page point", text: "", semantic_id: "", xt_id: "", test_id: "",
+        html_id: "",
         stable_instance_key: "", attributes: {}, locators: { css: "", xpath: "" },
         dom_path: [], ancestors: [], nearby_siblings: [], computed_style: {},
         state: {}, frame: { is_top: window.top === window, path: location.pathname },
@@ -1000,7 +1407,11 @@
         } else if (selection.el && selection.el.isConnected) {
           target = elementTarget(selection.el);
         }
-        if (target) targets.push(target);
+        if (!target) return;
+        target.target_type = target.kind;
+        target.runtime_target_id = selection.runtimeTargetId || "";
+        revalidateTarget(target, selection);
+        targets.push(target);
       });
       return JSON.stringify({
         ok: true,
@@ -1024,6 +1435,7 @@
       multi: state.multi,
       count: state.selections.length,
       generation: state.generation,
+      can_undo: state.history.length > 0,
       labels: state.selections.map(function (selection) {
         return collapse(selection.label || selectionLabel(selection), 100);
       }),
@@ -1039,9 +1451,11 @@
     }
     if (!state.active) {
       state.drag = null;
+      state.resize = null;
       hideHover();
       hide(regionBox);
-      clearSelections();
+      clearSelections(false);
+      state.history = [];
       removeOverlay();
     }
     updateTouchAction();
@@ -1128,6 +1542,9 @@
     getSnapshot: getSnapshot,
     poll: poll,
     highlight: highlight,
+    cycle: function (dir) { return cycleSelection(dir === "parent" ? "parent" : "child"); },
+    undo: undo,
+    removeAt: removeAt,
     state: function () {
       return JSON.stringify({
         active: state.active,

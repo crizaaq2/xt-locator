@@ -230,7 +230,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         snapshotJson: String,
         note: String,
         instruction: String,
-        screenshot: Bitmap?
+        screenshot: Bitmap?,
+        browserSessionId: String = ""
     ): SaveCaptureResult {
         if (mode !in setOf("EDIT", "FIX", "ADD")) {
             return SaveCaptureResult(false, message = "Unknown capture mode")
@@ -268,7 +269,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             appVersion = appVersion(app),
             webViewVersion = webViewVersion(app),
             androidSdk = Build.VERSION.SDK_INT,
-            screenshotPath = screenshotPath
+            screenshotPath = screenshotPath,
+            browserSessionId = browserSessionId
         ) ?: return SaveCaptureResult(false, message = "No targets to save")
 
         val capture = Capture(

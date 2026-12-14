@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -67,6 +68,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 
 private const val POLL_SCRIPT =
@@ -102,6 +105,13 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
     var selectionCount by remember { mutableStateOf(0) }
     var selectionLabels by remember { mutableStateOf<List<String>>(emptyList()) }
     var lastSnapshotGeneration by remember { mutableStateOf(-1) }
+    var targetWarning by remember { mutableStateOf<String?>(null) }
+    var canUndo by remember { mutableStateOf(false) }
+
+    // Structured inspection events arrive on the bridge binder thread;
+    // the poll loop drains this reference on the main thread.
+    val pendingInspectionEvent = remember { AtomicReference<JSONObject?>(null) }
+    val browserSessionId = remember { UUID.randomUUID().toString() }
 
     var mode by rememberSaveable { mutableStateOf("EDIT") }
     var insertion by rememberSaveable { mutableStateOf("before") }
@@ -160,8 +170,9 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
                     // Navigation state is observed through host.session / host.canGoBack().
                 }
             },
-            onInspectionEvent = {
-                // Phase 4 validates and routes structured inspection events.
+            onInspectionEvent = { raw ->
+                val parsed = parseInspectionEvent(raw)
+                if (parsed != null) pendingInspectionEvent.set(parsed)
             }
         )
     }
@@ -186,6 +197,8 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
             selectionCount = 0
             selectionLabels = emptyList()
             lastSnapshotGeneration = -1
+            targetWarning = null
+            canUndo = false
             vm.live.lastSnapshotJson = null
         }
         if (injectionReady) {
@@ -213,9 +226,24 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
         selectionCount = 0
         selectionLabels = emptyList()
         lastSnapshotGeneration = -1
+        targetWarning = null
         vm.live.lastSnapshotJson = null
         if (injectionReady) {
             host.evaluate("(function(){try{window.XT&&window.XT.clearSelection();}catch(e){}})()") {}
+        }
+    }
+
+    fun xtCall(expr: String) {
+        if (!injectionReady) return
+        host.evaluate(
+            "(function(){try{return window.XT?window.XT.$expr:false}catch(e){return false}})()"
+        ) {}
+    }
+
+    fun applySnapshot(active: Boolean, count: Int, snap: String?) {
+        if (snap != null) {
+            vm.updateInspection(active, count, snap)
+            targetWarning = snapshotWarning(snap)
         }
     }
 
@@ -271,6 +299,26 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
                     ) {}
                 }
             }
+            // Structured bridge events (arrive off the main thread) drive
+            // immediate selection-count updates and snapshot refreshes.
+            val event = pendingInspectionEvent.getAndSet(null)
+            if (event != null) {
+                val eventCount = event.optInt("count", -1)
+                val eventGen = event.optInt("generation", -1)
+                if (eventCount >= 0) selectionCount = eventCount
+                if (eventCount > 0 && eventGen != lastSnapshotGeneration) {
+                    lastSnapshotGeneration = eventGen
+                    host.evaluate(SNAPSHOT_SCRIPT) { snapRaw ->
+                        applySnapshot(inspectActive, eventCount, decodeJsString(snapRaw))
+                    }
+                } else if (eventCount == 0) {
+                    lastSnapshotGeneration = -1
+                    selectionLabels = emptyList()
+                    vm.live.lastSnapshotJson = null
+                    vm.updateInspection(inspectActive, 0, null)
+                    targetWarning = null
+                }
+            }
             host.evaluate(POLL_SCRIPT) { raw ->
                 val text = decodeJsString(raw) ?: return@evaluate
                 val info = runCatching { JSONObject(text) }.getOrNull() ?: return@evaluate
@@ -282,6 +330,7 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
 
                 inspectActive = active
                 selectionCount = count
+                canUndo = info.optBoolean("can_undo", false)
                 if (url.isNotBlank()) pageUrl = url
                 if (title.isNotBlank()) pageTitle = title
                 selectionLabels = readLabels(info.optJSONArray("labels"))
@@ -290,12 +339,12 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
                 if (count > 0 && generation != lastSnapshotGeneration) {
                     lastSnapshotGeneration = generation
                     host.evaluate(SNAPSHOT_SCRIPT) { snapRaw ->
-                        val snap = decodeJsString(snapRaw)
-                        if (snap != null) vm.updateInspection(active, count, snap)
+                        applySnapshot(active, count, decodeJsString(snapRaw))
                     }
                 } else if (count == 0) {
                     vm.live.lastSnapshotJson = null
                     vm.updateInspection(active, 0, null)
+                    targetWarning = null
                 } else {
                     vm.updateInspection(active, count, null)
                 }
@@ -336,7 +385,8 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
                     snapshotJson = snapshot,
                     note = note,
                     instruction = instruction,
-                    screenshot = bitmap
+                    screenshot = bitmap,
+                    browserSessionId = browserSessionId
                 )
                 status = result.message
                 if (result.ok) {
@@ -345,6 +395,8 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
                     selectionCount = 0
                     selectionLabels = emptyList()
                     lastSnapshotGeneration = -1
+                    targetWarning = null
+                    canUndo = false
                     clearSelection()
                 }
             } finally {
@@ -449,6 +501,24 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
                 onClick = { toggleMulti() },
                 label = { Text("Multi") }
             )
+            FilterChip(
+                selected = false,
+                enabled = inspectActive && selectionCount == 1,
+                onClick = { xtCall("cycle(\"parent\")") },
+                label = { Text("Parent") }
+            )
+            FilterChip(
+                selected = false,
+                enabled = inspectActive && selectionCount == 1,
+                onClick = { xtCall("cycle(\"child\")") },
+                label = { Text("Child") }
+            )
+            TextButton(
+                onClick = { xtCall("undo()") },
+                enabled = inspectActive && canUndo
+            ) {
+                Text("Undo")
+            }
             TextButton(onClick = { clearSelection() }, enabled = inspectActive) {
                 Text("Clear")
             }
@@ -569,13 +639,32 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
                 }
 
                 if (selectionLabels.isNotEmpty()) {
-                    Text(
-                        selectionLabels.joinToString(" · "),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        selectionLabels.forEachIndexed { index, label ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .widthIn(max = 280.dp)
+                                )
+                                TextButton(
+                                    onClick = { xtCall("removeAt($index)") },
+                                    enabled = inspectActive
+                                ) {
+                                    Text("Remove")
+                                }
+                            }
+                        }
+                    }
                 }
 
                 if (showFields) {
@@ -609,6 +698,14 @@ fun BrowserScreen(vm: AppViewModel, projectId: String?, initialUrl: String?) {
                     }
                 }
 
+                targetWarning?.let { warning ->
+                    Text(
+                        warning,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = XtAmber
+                    )
+                }
+
                 status?.let {
                     Text(
                         it,
@@ -640,6 +737,48 @@ private fun readLabels(array: JSONArray?): List<String> {
     }
     return out
 }
+
+/**
+ * Validates a structured inspection event from the bridge.
+ * Only `selection_changed` (schema v2) is accepted; anything else is
+ * dropped so a compromised page cannot drive app state directly.
+ */
+private fun parseInspectionEvent(raw: String?): JSONObject? {
+    if (raw.isNullOrBlank()) return null
+    val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+    val type = obj.optString("type", "")
+    if (type !in INSPECTION_EVENT_TYPES) return null
+    if (obj.optInt("v", -1) != 2) return null
+    return obj
+}
+
+/**
+ * Returns an amber warning line when any target in the snapshot is
+ * ambiguous or stale, else null.
+ */
+private fun snapshotWarning(snapshot: String): String? {
+    val targets = runCatching { JSONObject(snapshot).optJSONArray("targets") }.getOrNull()
+        ?: return null
+    var ambiguous = 0
+    var stale = 0
+    for (i in 0 until targets.length()) {
+        val t = targets.optJSONObject(i) ?: continue
+        val conf = t.optJSONObject("confidence")
+        if (conf != null && conf.optString("level", "") == "ambiguous") ambiguous++
+        if (t.optBoolean("stale", false)) stale++
+    }
+    return when {
+        ambiguous > 0 && stale > 0 ->
+            "$ambiguous ambiguous, $stale stale target(s) — reselect before saving"
+        ambiguous > 0 ->
+            "$ambiguous ambiguous target(s) — locators may match multiple elements"
+        stale > 0 ->
+            "$stale stale target(s) — the page changed; reselect before saving"
+        else -> null
+    }
+}
+
+private val INSPECTION_EVENT_TYPES = setOf("selection_changed")
 
 private suspend fun fetchScriptResult(host: WebViewHost, script: String): String? =
     suspendCancellableCoroutine { continuation ->
